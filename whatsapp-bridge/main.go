@@ -641,7 +641,7 @@ func downloadMedia(client *whatsmeow.Client, messageStore *MessageStore, message
 	}
 
 	// Download the media using whatsmeow client
-	mediaData, err := client.Download(downloader)
+	mediaData, err := client.Download(context.Background(), downloader)
 	if err != nil {
 		return false, "", "", "", fmt.Errorf("failed to download media: %v", err)
 	}
@@ -760,6 +760,7 @@ func parseUserJID(recipient string) (types.JID, error) {
 type NumberCheck struct {
 	Query      string `json:"query"`
 	JID        string `json:"jid,omitempty"`
+	LID        string `json:"lid,omitempty"`
 	Registered bool   `json:"registered"`
 }
 
@@ -793,7 +794,7 @@ func checkNumbersOnWhatsApp(client *whatsmeow.Client, phones []string) ([]Number
 		queries = append(queries, "+"+digits)
 	}
 
-	responses, err := client.IsOnWhatsApp(queries)
+	responses, err := client.IsOnWhatsApp(context.Background(), queries)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check numbers on WhatsApp: %v", err)
 	}
@@ -805,14 +806,34 @@ func checkNumbersOnWhatsApp(client *whatsmeow.Client, phones []string) ([]Number
 
 	results := make([]NumberCheck, 0, len(queries))
 	for _, query := range queries {
-		check := NumberCheck{Query: query}
-		if resp, ok := found[digitsOnly(query)]; ok && resp.IsIn {
-			check.Registered = true
-			check.JID = resp.JID.ToNonAD().String()
+		resp, ok := found[digitsOnly(query)]
+		if !ok {
+			results = append(results, NumberCheck{Query: query})
+			continue
 		}
-		results = append(results, check)
+		results = append(results, numberCheck(query, resp))
 	}
 	return results, nil
+}
+
+// Read one IsOnWhatsApp answer. Since the LID rollout the canonical ID may be
+// a @lid, with the phone JID alongside it — report the phone JID as the
+// identity, since that is what a human recognises and what this API takes.
+func numberCheck(query string, resp types.IsOnWhatsAppResponse) NumberCheck {
+	check := NumberCheck{Query: query}
+	if !resp.IsIn {
+		return check
+	}
+	check.Registered = true
+	if resp.JID.Server == types.HiddenUserServer {
+		check.LID = resp.JID.ToNonAD().String()
+	} else {
+		check.JID = resp.JID.ToNonAD().String()
+	}
+	if !resp.PhoneNumber.IsEmpty() {
+		check.JID = resp.PhoneNumber.ToNonAD().String()
+	}
+	return check
 }
 
 // Turn the requested participants into the JIDs WhatsApp knows them by,
@@ -894,7 +915,7 @@ func createWhatsAppGroup(client *whatsmeow.Client, messageStore *MessageStore, r
 		renameTo = req.Name
 	}
 
-	info, err := client.CreateGroup(whatsmeow.ReqCreateGroup{
+	info, err := client.CreateGroup(context.Background(), whatsmeow.ReqCreateGroup{
 		Name:         createName,
 		Participants: participants,
 	})
@@ -903,7 +924,7 @@ func createWhatsAppGroup(client *whatsmeow.Client, messageStore *MessageStore, r
 	}
 
 	if renameTo != "" {
-		if err := client.SetGroupName(info.JID, renameTo); err != nil {
+		if err := client.SetGroupName(context.Background(), info.JID, renameTo); err != nil {
 			fmt.Printf("Group created but rename to %q failed: %v\n", renameTo, err)
 		} else {
 			info.Name = renameTo
@@ -911,7 +932,7 @@ func createWhatsAppGroup(client *whatsmeow.Client, messageStore *MessageStore, r
 	}
 
 	if req.Topic != "" {
-		if err := client.SetGroupTopic(info.JID, "", "", req.Topic); err != nil {
+		if err := client.SetGroupTopic(context.Background(), info.JID, "", "", req.Topic); err != nil {
 			fmt.Printf("Group created but setting topic failed: %v\n", err)
 		}
 	}
@@ -952,7 +973,7 @@ func createWhatsAppGroup(client *whatsmeow.Client, messageStore *MessageStore, r
 
 	// Participants whose privacy settings block being added need an invite link
 	if anyFailed {
-		link, err := client.GetGroupInviteLink(info.JID, false)
+		link, err := client.GetGroupInviteLink(context.Background(), info.JID, false)
 		if err != nil {
 			fmt.Printf("Failed to get invite link for %s: %v\n", info.JID, err)
 		} else {
@@ -984,7 +1005,7 @@ func setWhatsAppGroupPhoto(client *whatsmeow.Client, jidStr, mediaPath string) (
 		return "", fmt.Errorf("group photo must be a JPEG file, got %s", filepath.Ext(mediaPath))
 	}
 
-	pictureID, err := client.SetGroupPhoto(jid, avatar)
+	pictureID, err := client.SetGroupPhoto(context.Background(), jid, avatar)
 	if err != nil {
 		return "", fmt.Errorf("failed to set group photo: %v", err)
 	}
@@ -1190,7 +1211,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 
 		jid, err := parseGroupJID(req.JID)
 		if err == nil {
-			err = client.SetGroupName(jid, req.Name)
+			err = client.SetGroupName(context.Background(), jid, req.Name)
 		}
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -1230,7 +1251,7 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 		var link string
 		jid, err := parseGroupJID(req.JID)
 		if err == nil {
-			link, err = client.GetGroupInviteLink(jid, req.Reset)
+			link, err = client.GetGroupInviteLink(context.Background(), jid, req.Reset)
 		}
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -1311,14 +1332,14 @@ func main() {
 		return
 	}
 
-	container, err := sqlstore.New("sqlite3", "file:store/whatsapp.db?_foreign_keys=on", dbLog)
+	container, err := sqlstore.New(context.Background(), "sqlite3", "file:store/whatsapp.db?_foreign_keys=on", dbLog)
 	if err != nil {
 		logger.Errorf("Failed to connect to database: %v", err)
 		return
 	}
 
 	// Get device store - This contains session information
-	deviceStore, err := container.GetFirstDevice()
+	deviceStore, err := container.GetFirstDevice(context.Background())
 	if err != nil {
 		if err == sql.ErrNoRows {
 			// No device exists, create one
@@ -1484,7 +1505,7 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 
 		// If we didn't get a name, try group info
 		if name == "" {
-			groupInfo, err := client.GetGroupInfo(jid)
+			groupInfo, err := client.GetGroupInfo(context.Background(), jid)
 			if err == nil && groupInfo.Name != "" {
 				name = groupInfo.Name
 			} else {
@@ -1499,7 +1520,7 @@ func GetChatName(client *whatsmeow.Client, messageStore *MessageStore, jid types
 		logger.Infof("Getting name for contact: %s", chatJID)
 
 		// Just use contact info (full name)
-		contact, err := client.Store.Contacts.GetContact(jid)
+		contact, err := client.Store.Contacts.GetContact(context.Background(), jid)
 		if err == nil && contact.FullName != "" {
 			name = contact.FullName
 		} else if sender != "" {

@@ -341,7 +341,8 @@ def check_numbers(phones: List[str]) -> Dict[str, Any]:
     Returns:
         A dictionary with a `results` list holding, per number, whether it is
         registered and the canonical JID. The JID may differ from the number
-        given: a Brazilian mobile is often registered without the 9th digit
+        given: a Brazilian mobile is often registered without the 9th digit.
+        Accounts on the LID rollout also come back with a `lid`
     """
     return whatsapp_check_numbers(phones)
 

@@ -150,7 +150,7 @@ Claude can access the following tools to interact with WhatsApp:
 
 `create_group` takes phone numbers with country code and no symbols (or full JIDs) and returns the group JID. Three WhatsApp constraints are handled for you:
 
-- **The number is not always the JID.** A Brazilian mobile handed out as `+55 31 99713-7159` is often registered as `553197137159`, without the 9th digit; a group created with the wrong JID leaves that person out with no error. Every plain number is resolved through `IsOnWhatsApp` first, and a number that is not registered aborts the call before the group exists. `check_numbers` exposes the same lookup on its own.
+- **The number is not always the JID.** A Brazilian mobile handed out as `+55 31 99713-7159` is often registered as `553197137159`, without the 9th digit; a group created with the wrong JID leaves that person out with no error. Every plain number is resolved through `IsOnWhatsApp` first, and a number that is not registered aborts the call before the group exists. `check_numbers` exposes the same lookup on its own — and, for accounts already on the LID rollout, returns the `@lid` alongside the phone JID.
 - **25-character name limit.** WhatsApp rejects longer names at creation, so the group is created with a truncated name and renamed to the full one immediately after.
 - **Participants who cannot be added.** Whoever restricts who can add them to groups is silently left out by WhatsApp. Those participants come back in the response with their error code, and an `invite_link` is returned so you can reach them.
 
