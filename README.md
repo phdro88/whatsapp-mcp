@@ -140,6 +140,19 @@ Claude can access the following tools to interact with WhatsApp:
 - **send_file**: Send a file (image, video, raw audio, document) to a specified recipient
 - **send_audio_message**: Send an audio file as a WhatsApp voice message (requires the file to be an .ogg opus file or ffmpeg must be installed)
 - **download_media**: Download media from a WhatsApp message and get the local file path
+- **create_group**: Create a group with a name and a list of participants
+- **set_group_photo**: Set the photo of a group (JPEG only)
+- **set_group_name**: Rename a group
+- **get_group_invite_link**: Get (or reset) the invite link of a group
+
+### Group Handling Features
+
+`create_group` takes phone numbers with country code and no symbols (or full JIDs) and returns the group JID. Two WhatsApp constraints are handled for you:
+
+- **25-character name limit.** WhatsApp rejects longer names at creation, so the group is created with a truncated name and renamed to the full one immediately after.
+- **Participants who cannot be added.** Whoever restricts who can add them to groups is silently left out by WhatsApp. Those participants come back in the response with their error code, and an `invite_link` is returned so you can reach them.
+
+`set_group_photo` only accepts JPEG — WhatsApp rejects other formats with `ErrInvalidImageFormat`, so the file is checked before being uploaded.
 
 ### Media Handling Features
 

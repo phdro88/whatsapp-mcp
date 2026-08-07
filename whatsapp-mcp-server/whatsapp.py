@@ -1,7 +1,7 @@
 import sqlite3
 from datetime import datetime
 from dataclasses import dataclass
-from typing import Optional, List, Tuple
+from typing import Any, Dict, Optional, List, Tuple
 import os.path
 import requests
 import json
@@ -717,6 +717,129 @@ def send_audio_message(recipient: str, media_path: str) -> Tuple[bool, str]:
         else:
             return False, f"Error: HTTP {response.status_code} - {response.text}"
             
+    except requests.RequestException as e:
+        return False, f"Request error: {str(e)}"
+    except json.JSONDecodeError:
+        return False, f"Error parsing response: {response.text}"
+    except Exception as e:
+        return False, f"Unexpected error: {str(e)}"
+
+def create_group(name: str, participants: List[str], topic: str = "") -> Dict[str, Any]:
+    """Create a WhatsApp group with the given name and participants.
+
+    Names longer than 25 characters are created truncated and renamed right
+    after, since WhatsApp rejects longer names at creation time.
+    """
+    try:
+        if not name:
+            return {"success": False, "message": "Group name must be provided"}
+
+        if not participants:
+            return {"success": False, "message": "At least one participant must be provided"}
+
+        url = f"{WHATSAPP_API_BASE_URL}/create_group"
+        payload = {
+            "name": name,
+            "participants": participants,
+        }
+        if topic:
+            payload["topic"] = topic
+
+        response = requests.post(url, json=payload)
+
+        if response.status_code == 200:
+            return response.json()
+        return {"success": False, "message": f"Error: HTTP {response.status_code} - {response.text}"}
+
+    except requests.RequestException as e:
+        return {"success": False, "message": f"Request error: {str(e)}"}
+    except json.JSONDecodeError:
+        return {"success": False, "message": f"Error parsing response: {response.text}"}
+    except Exception as e:
+        return {"success": False, "message": f"Unexpected error: {str(e)}"}
+
+def set_group_photo(jid: str, media_path: str) -> Tuple[bool, str]:
+    """Set the photo of a WhatsApp group. The file must be a JPEG."""
+    try:
+        if not jid:
+            return False, "Group JID must be provided"
+
+        if not media_path:
+            return False, "Media path must be provided"
+
+        if not os.path.isfile(media_path):
+            return False, f"Image file not found: {media_path}"
+
+        url = f"{WHATSAPP_API_BASE_URL}/set_group_photo"
+        payload = {
+            "jid": jid,
+            "media_path": media_path,
+        }
+
+        response = requests.post(url, json=payload)
+
+        if response.status_code == 200:
+            result = response.json()
+            return result.get("success", False), result.get("message", "Unknown response")
+        return False, f"Error: HTTP {response.status_code} - {response.text}"
+
+    except requests.RequestException as e:
+        return False, f"Request error: {str(e)}"
+    except json.JSONDecodeError:
+        return False, f"Error parsing response: {response.text}"
+    except Exception as e:
+        return False, f"Unexpected error: {str(e)}"
+
+def set_group_name(jid: str, name: str) -> Tuple[bool, str]:
+    """Rename a WhatsApp group."""
+    try:
+        if not jid:
+            return False, "Group JID must be provided"
+
+        if not name:
+            return False, "Group name must be provided"
+
+        url = f"{WHATSAPP_API_BASE_URL}/set_group_name"
+        payload = {
+            "jid": jid,
+            "name": name,
+        }
+
+        response = requests.post(url, json=payload)
+
+        if response.status_code == 200:
+            result = response.json()
+            return result.get("success", False), result.get("message", "Unknown response")
+        return False, f"Error: HTTP {response.status_code} - {response.text}"
+
+    except requests.RequestException as e:
+        return False, f"Request error: {str(e)}"
+    except json.JSONDecodeError:
+        return False, f"Error parsing response: {response.text}"
+    except Exception as e:
+        return False, f"Unexpected error: {str(e)}"
+
+def get_group_invite_link(jid: str, reset: bool = False) -> Tuple[bool, str]:
+    """Get the invite link of a WhatsApp group, optionally revoking the old one."""
+    try:
+        if not jid:
+            return False, "Group JID must be provided"
+
+        url = f"{WHATSAPP_API_BASE_URL}/group_invite_link"
+        payload = {
+            "jid": jid,
+            "reset": reset,
+        }
+
+        response = requests.post(url, json=payload)
+
+        if response.status_code == 200:
+            result = response.json()
+            if result.get("success", False):
+                return True, result.get("invite_link", "")
+            return False, result.get("message", "Unknown response")
+        return False, f"Error: HTTP {response.status_code} - {response.text}"
+
     except requests.RequestException as e:
         return False, f"Request error: {str(e)}"
     except json.JSONDecodeError:

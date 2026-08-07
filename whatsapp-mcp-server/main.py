@@ -12,7 +12,11 @@ from whatsapp import (
     send_message as whatsapp_send_message,
     send_file as whatsapp_send_file,
     send_audio_message as whatsapp_audio_voice_message,
-    download_media as whatsapp_download_media
+    download_media as whatsapp_download_media,
+    create_group as whatsapp_create_group,
+    set_group_photo as whatsapp_set_group_photo,
+    set_group_name as whatsapp_set_group_name,
+    get_group_invite_link as whatsapp_get_group_invite_link
 )
 
 # Initialize FastMCP server
@@ -245,6 +249,83 @@ def download_media(message_id: str, chat_jid: str) -> Dict[str, Any]:
             "success": False,
             "message": "Failed to download media"
         }
+
+@mcp.tool()
+def create_group(name: str, participants: List[str], topic: Optional[str] = None) -> Dict[str, Any]:
+    """Create a WhatsApp group. Creating a group is irreversible for the participants, who are notified immediately - confirm the name and the full participant list with the user before calling this.
+
+    Args:
+        name: The group name. Names longer than 25 characters are created truncated
+              and renamed to the full name right after, since WhatsApp rejects longer
+              names at creation time
+        participants: Phone numbers with country code but no + or other symbols
+                      (e.g. "5511988881111"), or JIDs (e.g. "5511988881111@s.whatsapp.net").
+                      Your own number is added implicitly and must not be included
+        topic: Optional group description
+
+    Returns:
+        A dictionary with success status, the group JID, the resulting name, the
+        per-participant result, and an invite link when some participant could not
+        be added (their privacy settings block being added to groups)
+    """
+    return whatsapp_create_group(name, participants, topic or "")
+
+@mcp.tool()
+def set_group_photo(jid: str, media_path: str) -> Dict[str, Any]:
+    """Set the photo of a WhatsApp group. WhatsApp only accepts JPEG here - other formats are rejected.
+
+    Args:
+        jid: The group JID (e.g. "120363123456789012@g.us")
+        media_path: The absolute path to the JPEG image
+
+    Returns:
+        A dictionary containing success status and a status message
+    """
+    success, status_message = whatsapp_set_group_photo(jid, media_path)
+    return {
+        "success": success,
+        "message": status_message
+    }
+
+@mcp.tool()
+def set_group_name(jid: str, name: str) -> Dict[str, Any]:
+    """Rename a WhatsApp group.
+
+    Args:
+        jid: The group JID (e.g. "120363123456789012@g.us")
+        name: The new group name
+
+    Returns:
+        A dictionary containing success status and a status message
+    """
+    success, status_message = whatsapp_set_group_name(jid, name)
+    return {
+        "success": success,
+        "message": status_message
+    }
+
+@mcp.tool()
+def get_group_invite_link(jid: str, reset: bool = False) -> Dict[str, Any]:
+    """Get the invite link of a WhatsApp group. Use this to reach people who could not be added directly because of their privacy settings.
+
+    Args:
+        jid: The group JID (e.g. "120363123456789012@g.us")
+        reset: Whether to revoke the current link and generate a new one (default False)
+
+    Returns:
+        A dictionary containing success status and the invite link
+    """
+    success, result = whatsapp_get_group_invite_link(jid, reset)
+
+    if success:
+        return {
+            "success": True,
+            "invite_link": result
+        }
+    return {
+        "success": False,
+        "message": result
+    }
 
 if __name__ == "__main__":
     # Initialize and run the server
