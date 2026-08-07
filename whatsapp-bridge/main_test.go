@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"go.mau.fi/whatsmeow/types"
+)
 
 func TestParseUserJID(t *testing.T) {
 	cases := []struct {
@@ -43,6 +47,57 @@ func TestDigitsOnly(t *testing.T) {
 	for _, c := range cases {
 		if got := digitsOnly(c.in); got != c.want {
 			t.Errorf("digitsOnly(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestNumberCheck(t *testing.T) {
+	pn := types.JID{User: "553197137159", Server: types.DefaultUserServer}
+	lid := types.JID{User: "128374651029384", Server: types.HiddenUserServer}
+
+	cases := []struct {
+		name           string
+		resp           types.IsOnWhatsAppResponse
+		wantJID        string
+		wantLID        string
+		wantRegistered bool
+	}{
+		{
+			name:           "not registered",
+			resp:           types.IsOnWhatsAppResponse{IsIn: false, JID: pn},
+			wantRegistered: false,
+		},
+		{
+			name:           "phone jid",
+			resp:           types.IsOnWhatsAppResponse{IsIn: true, JID: pn},
+			wantJID:        "553197137159@s.whatsapp.net",
+			wantRegistered: true,
+		},
+		{
+			name:           "lid with phone number alongside",
+			resp:           types.IsOnWhatsAppResponse{IsIn: true, JID: lid, PhoneNumber: pn},
+			wantJID:        "553197137159@s.whatsapp.net",
+			wantLID:        "128374651029384@lid",
+			wantRegistered: true,
+		},
+		{
+			name:           "lid only",
+			resp:           types.IsOnWhatsAppResponse{IsIn: true, JID: lid},
+			wantLID:        "128374651029384@lid",
+			wantRegistered: true,
+		},
+	}
+
+	for _, c := range cases {
+		got := numberCheck("+553197137159", c.resp)
+		if got.Registered != c.wantRegistered {
+			t.Errorf("%s: registered = %v, want %v", c.name, got.Registered, c.wantRegistered)
+		}
+		if got.JID != c.wantJID {
+			t.Errorf("%s: jid = %q, want %q", c.name, got.JID, c.wantJID)
+		}
+		if got.LID != c.wantLID {
+			t.Errorf("%s: lid = %q, want %q", c.name, got.LID, c.wantLID)
 		}
 	}
 }
