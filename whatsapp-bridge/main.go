@@ -675,6 +675,211 @@ func extractDirectPathFromURL(url string) string {
 	return "/" + pathPart
 }
 
+// CreateGroupRequest represents the request body for the create group API
+type CreateGroupRequest struct {
+	Name         string   `json:"name"`
+	Participants []string `json:"participants"`
+	Topic        string   `json:"topic,omitempty"`
+}
+
+// GroupParticipantResult reports whether each requested participant made it in
+type GroupParticipantResult struct {
+	JID   string `json:"jid"`
+	Added bool   `json:"added"`
+	Error int    `json:"error,omitempty"`
+}
+
+// CreateGroupResponse represents the response for the create group API
+type CreateGroupResponse struct {
+	Success      bool                     `json:"success"`
+	Message      string                   `json:"message"`
+	JID          string                   `json:"jid,omitempty"`
+	Name         string                   `json:"name,omitempty"`
+	Participants []GroupParticipantResult `json:"participants,omitempty"`
+	InviteLink   string                   `json:"invite_link,omitempty"`
+}
+
+// SetGroupPhotoRequest represents the request body for the set group photo API
+type SetGroupPhotoRequest struct {
+	JID       string `json:"jid"`
+	MediaPath string `json:"media_path"`
+}
+
+// SetGroupPhotoResponse represents the response for the set group photo API
+type SetGroupPhotoResponse struct {
+	Success   bool   `json:"success"`
+	Message   string `json:"message"`
+	PictureID string `json:"picture_id,omitempty"`
+}
+
+// SetGroupNameRequest represents the request body for the set group name API
+type SetGroupNameRequest struct {
+	JID  string `json:"jid"`
+	Name string `json:"name"`
+}
+
+// GroupInviteLinkRequest represents the request body for the invite link API
+type GroupInviteLinkRequest struct {
+	JID   string `json:"jid"`
+	Reset bool   `json:"reset,omitempty"`
+}
+
+// GroupInviteLinkResponse represents the response for the invite link API
+type GroupInviteLinkResponse struct {
+	Success    bool   `json:"success"`
+	Message    string `json:"message"`
+	InviteLink string `json:"invite_link,omitempty"`
+}
+
+// whatsmeow rejects group names longer than this with a 406
+const maxGroupNameLength = 25
+
+// Parse a phone number or JID string into a user JID
+func parseUserJID(recipient string) (types.JID, error) {
+	if strings.Contains(recipient, "@") {
+		return types.ParseJID(recipient)
+	}
+	digits := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, recipient)
+	if digits == "" {
+		return types.JID{}, fmt.Errorf("no digits in recipient %q", recipient)
+	}
+	return types.JID{User: digits, Server: types.DefaultUserServer}, nil
+}
+
+// Parse a group JID string, defaulting to the group server
+func parseGroupJID(jid string) (types.JID, error) {
+	if strings.Contains(jid, "@") {
+		return types.ParseJID(jid)
+	}
+	return types.JID{User: jid, Server: types.GroupServer}, nil
+}
+
+// Create a group and, when the name is too long for CreateGroup, rename it afterwards
+func createWhatsAppGroup(client *whatsmeow.Client, messageStore *MessageStore, req CreateGroupRequest) (*CreateGroupResponse, error) {
+	if !client.IsConnected() {
+		return nil, fmt.Errorf("not connected to WhatsApp")
+	}
+
+	participants := make([]types.JID, 0, len(req.Participants))
+	for _, raw := range req.Participants {
+		jid, err := parseUserJID(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid participant %q: %v", raw, err)
+		}
+		participants = append(participants, jid)
+	}
+
+	// WhatsApp rejects names over 25 characters at creation, so create with a
+	// truncated name and set the full one right after.
+	createName := req.Name
+	renameTo := ""
+	if len([]rune(createName)) > maxGroupNameLength {
+		createName = string([]rune(createName)[:maxGroupNameLength])
+		renameTo = req.Name
+	}
+
+	info, err := client.CreateGroup(whatsmeow.ReqCreateGroup{
+		Name:         createName,
+		Participants: participants,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create group: %v", err)
+	}
+
+	if renameTo != "" {
+		if err := client.SetGroupName(info.JID, renameTo); err != nil {
+			fmt.Printf("Group created but rename to %q failed: %v\n", renameTo, err)
+		} else {
+			info.Name = renameTo
+		}
+	}
+
+	if req.Topic != "" {
+		if err := client.SetGroupTopic(info.JID, "", "", req.Topic); err != nil {
+			fmt.Printf("Group created but setting topic failed: %v\n", err)
+		}
+	}
+
+	// Store the chat so it shows up in list_chats without waiting for an event
+	if err := messageStore.StoreChat(info.JID.String(), info.Name, info.GroupCreated); err != nil {
+		fmt.Printf("Failed to store new group chat: %v\n", err)
+	}
+
+	joined := make(map[string]*types.GroupParticipant, len(info.Participants))
+	for i := range info.Participants {
+		joined[info.Participants[i].JID.User] = &info.Participants[i]
+	}
+
+	results := make([]GroupParticipantResult, 0, len(participants))
+	anyFailed := false
+	for _, jid := range participants {
+		p, ok := joined[jid.User]
+		switch {
+		case ok && p.Error == 0:
+			results = append(results, GroupParticipantResult{JID: jid.String(), Added: true})
+		case ok:
+			anyFailed = true
+			results = append(results, GroupParticipantResult{JID: jid.String(), Error: p.Error})
+		default:
+			anyFailed = true
+			results = append(results, GroupParticipantResult{JID: jid.String()})
+		}
+	}
+
+	resp := &CreateGroupResponse{
+		Success:      true,
+		Message:      fmt.Sprintf("Created group %q", info.Name),
+		JID:          info.JID.String(),
+		Name:         info.Name,
+		Participants: results,
+	}
+
+	// Participants whose privacy settings block being added need an invite link
+	if anyFailed {
+		link, err := client.GetGroupInviteLink(info.JID, false)
+		if err != nil {
+			fmt.Printf("Failed to get invite link for %s: %v\n", info.JID, err)
+		} else {
+			resp.InviteLink = link
+		}
+	}
+
+	return resp, nil
+}
+
+// Set the group photo from a local JPEG file
+func setWhatsAppGroupPhoto(client *whatsmeow.Client, jidStr, mediaPath string) (string, error) {
+	if !client.IsConnected() {
+		return "", fmt.Errorf("not connected to WhatsApp")
+	}
+
+	jid, err := parseGroupJID(jidStr)
+	if err != nil {
+		return "", fmt.Errorf("invalid group JID: %v", err)
+	}
+
+	avatar, err := os.ReadFile(mediaPath)
+	if err != nil {
+		return "", fmt.Errorf("error reading image file: %v", err)
+	}
+
+	// WhatsApp only accepts JPEG for profile pictures
+	if len(avatar) < 3 || avatar[0] != 0xFF || avatar[1] != 0xD8 || avatar[2] != 0xFF {
+		return "", fmt.Errorf("group photo must be a JPEG file, got %s", filepath.Ext(mediaPath))
+	}
+
+	pictureID, err := client.SetGroupPhoto(jid, avatar)
+	if err != nil {
+		return "", fmt.Errorf("failed to set group photo: %v", err)
+	}
+	return pictureID, nil
+}
+
 // Start a REST API server to expose the WhatsApp client functionality
 func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port int) {
 	// Handler for sending messages
@@ -771,6 +976,164 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 			Message:  fmt.Sprintf("Successfully downloaded %s media", mediaType),
 			Filename: filename,
 			Path:     path,
+		})
+	})
+
+	// Handler for creating groups
+	http.HandleFunc("/api/create_group", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var req CreateGroupRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid request format", http.StatusBadRequest)
+			return
+		}
+
+		if req.Name == "" {
+			http.Error(w, "Group name is required", http.StatusBadRequest)
+			return
+		}
+
+		if len(req.Participants) == 0 {
+			http.Error(w, "At least one participant is required", http.StatusBadRequest)
+			return
+		}
+
+		fmt.Println("Received request to create group", req.Name, req.Participants)
+
+		w.Header().Set("Content-Type", "application/json")
+
+		resp, err := createWhatsAppGroup(client, messageStore, req)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(CreateGroupResponse{
+				Success: false,
+				Message: err.Error(),
+			})
+			return
+		}
+
+		fmt.Println("Group created", resp.JID)
+		json.NewEncoder(w).Encode(resp)
+	})
+
+	// Handler for setting the group photo
+	http.HandleFunc("/api/set_group_photo", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var req SetGroupPhotoRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid request format", http.StatusBadRequest)
+			return
+		}
+
+		if req.JID == "" || req.MediaPath == "" {
+			http.Error(w, "Group JID and media path are required", http.StatusBadRequest)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		pictureID, err := setWhatsAppGroupPhoto(client, req.JID, req.MediaPath)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(SetGroupPhotoResponse{
+				Success: false,
+				Message: err.Error(),
+			})
+			return
+		}
+
+		json.NewEncoder(w).Encode(SetGroupPhotoResponse{
+			Success:   true,
+			Message:   "Group photo updated",
+			PictureID: pictureID,
+		})
+	})
+
+	// Handler for renaming a group
+	http.HandleFunc("/api/set_group_name", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var req SetGroupNameRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid request format", http.StatusBadRequest)
+			return
+		}
+
+		if req.JID == "" || req.Name == "" {
+			http.Error(w, "Group JID and name are required", http.StatusBadRequest)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		jid, err := parseGroupJID(req.JID)
+		if err == nil {
+			err = client.SetGroupName(jid, req.Name)
+		}
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(SendMessageResponse{
+				Success: false,
+				Message: err.Error(),
+			})
+			return
+		}
+
+		json.NewEncoder(w).Encode(SendMessageResponse{
+			Success: true,
+			Message: fmt.Sprintf("Group renamed to %q", req.Name),
+		})
+	})
+
+	// Handler for getting a group invite link
+	http.HandleFunc("/api/group_invite_link", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var req GroupInviteLinkRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid request format", http.StatusBadRequest)
+			return
+		}
+
+		if req.JID == "" {
+			http.Error(w, "Group JID is required", http.StatusBadRequest)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		var link string
+		jid, err := parseGroupJID(req.JID)
+		if err == nil {
+			link, err = client.GetGroupInviteLink(jid, req.Reset)
+		}
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(GroupInviteLinkResponse{
+				Success: false,
+				Message: err.Error(),
+			})
+			return
+		}
+
+		json.NewEncoder(w).Encode(GroupInviteLinkResponse{
+			Success:    true,
+			Message:    "Invite link retrieved",
+			InviteLink: link,
 		})
 	})
 
