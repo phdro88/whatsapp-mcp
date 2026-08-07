@@ -847,6 +847,28 @@ def get_group_invite_link(jid: str, reset: bool = False) -> Tuple[bool, str]:
     except Exception as e:
         return False, f"Unexpected error: {str(e)}"
 
+def check_numbers(phones: List[str]) -> Dict[str, Any]:
+    """Check which phone numbers are on WhatsApp and under which JID."""
+    try:
+        if not phones:
+            return {"success": False, "message": "At least one phone number must be provided"}
+
+        url = f"{WHATSAPP_API_BASE_URL}/check_numbers"
+        payload = {"phones": phones}
+
+        response = requests.post(url, json=payload)
+
+        if response.status_code == 200:
+            return response.json()
+        return {"success": False, "message": f"Error: HTTP {response.status_code} - {response.text}"}
+
+    except requests.RequestException as e:
+        return {"success": False, "message": f"Request error: {str(e)}"}
+    except json.JSONDecodeError:
+        return {"success": False, "message": f"Error parsing response: {response.text}"}
+    except Exception as e:
+        return {"success": False, "message": f"Unexpected error: {str(e)}"}
+
 def download_media(message_id: str, chat_jid: str) -> Optional[str]:
     """Download media from a message and return the local file path.
     

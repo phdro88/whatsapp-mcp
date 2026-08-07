@@ -144,11 +144,13 @@ Claude can access the following tools to interact with WhatsApp:
 - **set_group_photo**: Set the photo of a group (JPEG only)
 - **set_group_name**: Rename a group
 - **get_group_invite_link**: Get (or reset) the invite link of a group
+- **check_numbers**: Check which phone numbers are on WhatsApp and under which JID
 
 ### Group Handling Features
 
-`create_group` takes phone numbers with country code and no symbols (or full JIDs) and returns the group JID. Two WhatsApp constraints are handled for you:
+`create_group` takes phone numbers with country code and no symbols (or full JIDs) and returns the group JID. Three WhatsApp constraints are handled for you:
 
+- **The number is not always the JID.** A Brazilian mobile handed out as `+55 31 99713-7159` is often registered as `553197137159`, without the 9th digit; a group created with the wrong JID leaves that person out with no error. Every plain number is resolved through `IsOnWhatsApp` first, and a number that is not registered aborts the call before the group exists. `check_numbers` exposes the same lookup on its own.
 - **25-character name limit.** WhatsApp rejects longer names at creation, so the group is created with a truncated name and renamed to the full one immediately after.
 - **Participants who cannot be added.** Whoever restricts who can add them to groups is silently left out by WhatsApp. Those participants come back in the response with their error code, and an `invite_link` is returned so you can reach them.
 

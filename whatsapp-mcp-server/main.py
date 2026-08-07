@@ -16,7 +16,8 @@ from whatsapp import (
     create_group as whatsapp_create_group,
     set_group_photo as whatsapp_set_group_photo,
     set_group_name as whatsapp_set_group_name,
-    get_group_invite_link as whatsapp_get_group_invite_link
+    get_group_invite_link as whatsapp_get_group_invite_link,
+    check_numbers as whatsapp_check_numbers
 )
 
 # Initialize FastMCP server
@@ -260,6 +261,9 @@ def create_group(name: str, participants: List[str], topic: Optional[str] = None
               names at creation time
         participants: Phone numbers with country code but no + or other symbols
                       (e.g. "5511988881111"), or JIDs (e.g. "5511988881111@s.whatsapp.net").
+                      Each number is resolved to the JID WhatsApp actually uses, so a
+                      Brazilian mobile written with or without the 9th digit works either
+                      way. If any number is not on WhatsApp, no group is created.
                       Your own number is added implicitly and must not be included
         topic: Optional group description
 
@@ -326,6 +330,20 @@ def get_group_invite_link(jid: str, reset: bool = False) -> Dict[str, Any]:
         "success": False,
         "message": result
     }
+
+@mcp.tool()
+def check_numbers(phones: List[str]) -> Dict[str, Any]:
+    """Check which phone numbers are registered on WhatsApp and under which JID. Read-only - use it to validate a participant list before creating a group.
+
+    Args:
+        phones: Phone numbers with country code (e.g. "5511988881111" or "+55 11 98888-1111")
+
+    Returns:
+        A dictionary with a `results` list holding, per number, whether it is
+        registered and the canonical JID. The JID may differ from the number
+        given: a Brazilian mobile is often registered without the 9th digit
+    """
+    return whatsapp_check_numbers(phones)
 
 if __name__ == "__main__":
     # Initialize and run the server
