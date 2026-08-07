@@ -33,6 +33,20 @@ func TestParseUserJID(t *testing.T) {
 	}
 }
 
+func TestDigitsOnly(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{in: "+55 31 9 9713-7159", want: "5531997137159"},
+		{in: "5531997137159", want: "5531997137159"},
+		{in: "sem número", want: ""},
+	}
+
+	for _, c := range cases {
+		if got := digitsOnly(c.in); got != c.want {
+			t.Errorf("digitsOnly(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
 func TestParseGroupJID(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{in: "120363123456789012", want: "120363123456789012@g.us"},

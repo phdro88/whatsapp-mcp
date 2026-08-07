@@ -734,21 +734,136 @@ type GroupInviteLinkResponse struct {
 // whatsmeow rejects group names longer than this with a 406
 const maxGroupNameLength = 25
 
+// Keep only the digits of a phone number, dropping +, spaces and dashes
+func digitsOnly(phone string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return r
+		}
+		return -1
+	}, phone)
+}
+
 // Parse a phone number or JID string into a user JID
 func parseUserJID(recipient string) (types.JID, error) {
 	if strings.Contains(recipient, "@") {
 		return types.ParseJID(recipient)
 	}
-	digits := strings.Map(func(r rune) rune {
-		if r >= '0' && r <= '9' {
-			return r
-		}
-		return -1
-	}, recipient)
+	digits := digitsOnly(recipient)
 	if digits == "" {
 		return types.JID{}, fmt.Errorf("no digits in recipient %q", recipient)
 	}
 	return types.JID{User: digits, Server: types.DefaultUserServer}, nil
+}
+
+// NumberCheck reports the JID WhatsApp actually uses for a phone number
+type NumberCheck struct {
+	Query      string `json:"query"`
+	JID        string `json:"jid,omitempty"`
+	Registered bool   `json:"registered"`
+}
+
+// CheckNumbersRequest represents the request body for the check numbers API
+type CheckNumbersRequest struct {
+	Phones []string `json:"phones"`
+}
+
+// CheckNumbersResponse represents the response for the check numbers API
+type CheckNumbersResponse struct {
+	Success bool          `json:"success"`
+	Message string        `json:"message"`
+	Results []NumberCheck `json:"results,omitempty"`
+}
+
+// Ask WhatsApp which JID belongs to each phone number. The number a person
+// gives out is not always the one they are registered with — a Brazilian
+// mobile written with the 9th digit is often registered without it, and a JID
+// built from the wrong digits leaves that person out of the group silently.
+func checkNumbersOnWhatsApp(client *whatsmeow.Client, phones []string) ([]NumberCheck, error) {
+	if !client.IsConnected() {
+		return nil, fmt.Errorf("not connected to WhatsApp")
+	}
+
+	queries := make([]string, 0, len(phones))
+	for _, phone := range phones {
+		digits := digitsOnly(phone)
+		if digits == "" {
+			return nil, fmt.Errorf("no digits in phone %q", phone)
+		}
+		queries = append(queries, "+"+digits)
+	}
+
+	responses, err := client.IsOnWhatsApp(queries)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check numbers on WhatsApp: %v", err)
+	}
+
+	found := make(map[string]types.IsOnWhatsAppResponse, len(responses))
+	for _, resp := range responses {
+		found[digitsOnly(resp.Query)] = resp
+	}
+
+	results := make([]NumberCheck, 0, len(queries))
+	for _, query := range queries {
+		check := NumberCheck{Query: query}
+		if resp, ok := found[digitsOnly(query)]; ok && resp.IsIn {
+			check.Registered = true
+			check.JID = resp.JID.ToNonAD().String()
+		}
+		results = append(results, check)
+	}
+	return results, nil
+}
+
+// Turn the requested participants into the JIDs WhatsApp knows them by,
+// failing before the group exists if any number is not registered
+func resolveParticipants(client *whatsmeow.Client, requested []string) ([]types.JID, error) {
+	resolved := make([]types.JID, len(requested))
+	phones := make([]string, 0, len(requested))
+	positions := make(map[string][]int, len(requested))
+
+	for i, entry := range requested {
+		jid, err := parseUserJID(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid participant %q: %v", entry, err)
+		}
+		resolved[i] = jid
+		// A caller who passed a full JID (an @lid, for instance) already knows
+		// the identity; only plain numbers need resolving.
+		if !strings.Contains(entry, "@") {
+			positions[jid.User] = append(positions[jid.User], i)
+			phones = append(phones, jid.User)
+		}
+	}
+
+	if len(phones) == 0 {
+		return resolved, nil
+	}
+
+	checks, err := checkNumbersOnWhatsApp(client, phones)
+	if err != nil {
+		return nil, err
+	}
+
+	var missing []string
+	for _, check := range checks {
+		if !check.Registered {
+			missing = append(missing, check.Query)
+			continue
+		}
+		jid, err := types.ParseJID(check.JID)
+		if err != nil {
+			return nil, fmt.Errorf("unexpected JID %q for %s: %v", check.JID, check.Query, err)
+		}
+		for _, i := range positions[digitsOnly(check.Query)] {
+			resolved[i] = jid
+		}
+	}
+
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("not registered on WhatsApp: %s", strings.Join(missing, ", "))
+	}
+	return resolved, nil
 }
 
 // Parse a group JID string, defaulting to the group server
@@ -765,13 +880,9 @@ func createWhatsAppGroup(client *whatsmeow.Client, messageStore *MessageStore, r
 		return nil, fmt.Errorf("not connected to WhatsApp")
 	}
 
-	participants := make([]types.JID, 0, len(req.Participants))
-	for _, raw := range req.Participants {
-		jid, err := parseUserJID(raw)
-		if err != nil {
-			return nil, fmt.Errorf("invalid participant %q: %v", raw, err)
-		}
-		participants = append(participants, jid)
+	participants, err := resolveParticipants(client, req.Participants)
+	if err != nil {
+		return nil, err
 	}
 
 	// WhatsApp rejects names over 25 characters at creation, so create with a
@@ -1134,6 +1245,43 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 			Success:    true,
 			Message:    "Invite link retrieved",
 			InviteLink: link,
+		})
+	})
+
+	// Handler for checking which numbers are on WhatsApp
+	http.HandleFunc("/api/check_numbers", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var req CheckNumbersRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid request format", http.StatusBadRequest)
+			return
+		}
+
+		if len(req.Phones) == 0 {
+			http.Error(w, "At least one phone number is required", http.StatusBadRequest)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		results, err := checkNumbersOnWhatsApp(client, req.Phones)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(CheckNumbersResponse{
+				Success: false,
+				Message: err.Error(),
+			})
+			return
+		}
+
+		json.NewEncoder(w).Encode(CheckNumbersResponse{
+			Success: true,
+			Message: fmt.Sprintf("Checked %d number(s)", len(results)),
+			Results: results,
 		})
 	})
 
