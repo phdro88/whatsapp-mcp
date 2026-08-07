@@ -102,6 +102,47 @@ func TestNumberCheck(t *testing.T) {
 	}
 }
 
+func TestParticipantResults(t *testing.T) {
+	pn := types.JID{User: "553197137159", Server: types.DefaultUserServer}
+	other := types.JID{User: "5511942562657", Server: types.DefaultUserServer}
+	requested := []types.JID{pn, other}
+
+	// A LID-addressed group answers with the @lid as primary JID
+	joined := []types.GroupParticipant{
+		{
+			JID:         types.JID{User: "61526144749740", Server: types.HiddenUserServer},
+			PhoneNumber: pn,
+			LID:         types.JID{User: "61526144749740", Server: types.HiddenUserServer},
+		},
+		{JID: other, Error: 403},
+	}
+
+	results, anyFailed := participantResults(requested, joined)
+	if !anyFailed {
+		t.Error("anyFailed = false, want true (one participant has error 403)")
+	}
+	if len(results) != 2 {
+		t.Fatalf("len(results) = %d, want 2", len(results))
+	}
+	if !results[0].Added {
+		t.Errorf("%s: added = false, want true — matched by PhoneNumber", results[0].JID)
+	}
+	if results[1].Added || results[1].Error != 403 {
+		t.Errorf("%s: added = %v, error = %d, want false and 403", results[1].JID, results[1].Added, results[1].Error)
+	}
+
+	// Nobody in the group: everyone is reported as left out
+	results, anyFailed = participantResults(requested, nil)
+	if !anyFailed {
+		t.Error("anyFailed = false for an empty group, want true")
+	}
+	for _, r := range results {
+		if r.Added {
+			t.Errorf("%s: added = true for an empty group", r.JID)
+		}
+	}
+}
+
 func TestParseGroupJID(t *testing.T) {
 	cases := []struct{ in, want string }{
 		{in: "120363123456789012", want: "120363123456789012@g.us"},

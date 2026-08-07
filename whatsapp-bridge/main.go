@@ -699,6 +699,28 @@ type CreateGroupResponse struct {
 	InviteLink   string                   `json:"invite_link,omitempty"`
 }
 
+// GroupInfoRequest represents the request body for the group info API
+type GroupInfoRequest struct {
+	JID string `json:"jid"`
+}
+
+// GroupMember describes one member of an existing group
+type GroupMember struct {
+	JID   string `json:"jid"`
+	Phone string `json:"phone,omitempty"`
+	LID   string `json:"lid,omitempty"`
+	Admin bool   `json:"admin,omitempty"`
+}
+
+// GroupInfoResponse represents the response for the group info API
+type GroupInfoResponse struct {
+	Success bool          `json:"success"`
+	Message string        `json:"message"`
+	JID     string        `json:"jid,omitempty"`
+	Name    string        `json:"name,omitempty"`
+	Members []GroupMember `json:"members,omitempty"`
+}
+
 // SetGroupPhotoRequest represents the request body for the set group photo API
 type SetGroupPhotoRequest struct {
 	JID       string `json:"jid"`
@@ -942,26 +964,7 @@ func createWhatsAppGroup(client *whatsmeow.Client, messageStore *MessageStore, r
 		fmt.Printf("Failed to store new group chat: %v\n", err)
 	}
 
-	joined := make(map[string]*types.GroupParticipant, len(info.Participants))
-	for i := range info.Participants {
-		joined[info.Participants[i].JID.User] = &info.Participants[i]
-	}
-
-	results := make([]GroupParticipantResult, 0, len(participants))
-	anyFailed := false
-	for _, jid := range participants {
-		p, ok := joined[jid.User]
-		switch {
-		case ok && p.Error == 0:
-			results = append(results, GroupParticipantResult{JID: jid.String(), Added: true})
-		case ok:
-			anyFailed = true
-			results = append(results, GroupParticipantResult{JID: jid.String(), Error: p.Error})
-		default:
-			anyFailed = true
-			results = append(results, GroupParticipantResult{JID: jid.String()})
-		}
-	}
+	results, anyFailed := participantResults(participants, info.Participants)
 
 	resp := &CreateGroupResponse{
 		Success:      true,
@@ -982,6 +985,76 @@ func createWhatsAppGroup(client *whatsmeow.Client, messageStore *MessageStore, r
 	}
 
 	return resp, nil
+}
+
+// Report, per requested participant, whether they are in the created group
+func participantResults(requested []types.JID, joined []types.GroupParticipant) ([]GroupParticipantResult, bool) {
+	// Index by every identity WhatsApp may answer with: in a LID-addressed group
+	// the primary JID is the @lid, so matching a phone JID by JID.User alone
+	// finds nobody and reports everyone as left out.
+	byIdentity := make(map[string]*types.GroupParticipant, len(joined)*3)
+	for i := range joined {
+		p := &joined[i]
+		for _, id := range []types.JID{p.JID, p.PhoneNumber, p.LID} {
+			if !id.IsEmpty() {
+				byIdentity[id.User] = p
+			}
+		}
+	}
+
+	results := make([]GroupParticipantResult, 0, len(requested))
+	anyFailed := false
+	for _, jid := range requested {
+		p, ok := byIdentity[jid.User]
+		switch {
+		case ok && p.Error == 0:
+			results = append(results, GroupParticipantResult{JID: jid.String(), Added: true})
+		case ok:
+			anyFailed = true
+			results = append(results, GroupParticipantResult{JID: jid.String(), Error: p.Error})
+		default:
+			anyFailed = true
+			results = append(results, GroupParticipantResult{JID: jid.String()})
+		}
+	}
+	return results, anyFailed
+}
+
+// Read an existing group: who is actually in it, under which identities
+func getWhatsAppGroupInfo(client *whatsmeow.Client, jidStr string) (*GroupInfoResponse, error) {
+	if !client.IsConnected() {
+		return nil, fmt.Errorf("not connected to WhatsApp")
+	}
+
+	jid, err := parseGroupJID(jidStr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid group JID: %v", err)
+	}
+
+	info, err := client.GetGroupInfo(context.Background(), jid)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get group info: %v", err)
+	}
+
+	members := make([]GroupMember, 0, len(info.Participants))
+	for _, p := range info.Participants {
+		member := GroupMember{JID: p.JID.ToNonAD().String(), Admin: p.IsAdmin || p.IsSuperAdmin}
+		if !p.PhoneNumber.IsEmpty() {
+			member.Phone = p.PhoneNumber.ToNonAD().String()
+		}
+		if !p.LID.IsEmpty() {
+			member.LID = p.LID.ToNonAD().String()
+		}
+		members = append(members, member)
+	}
+
+	return &GroupInfoResponse{
+		Success: true,
+		Message: fmt.Sprintf("Group has %d member(s)", len(members)),
+		JID:     info.JID.String(),
+		Name:    info.Name,
+		Members: members,
+	}, nil
 }
 
 // Set the group photo from a local JPEG file
@@ -1267,6 +1340,36 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 			Message:    "Invite link retrieved",
 			InviteLink: link,
 		})
+	})
+
+	// Handler for reading an existing group's members
+	http.HandleFunc("/api/group_info", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var req GroupInfoRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "Invalid request format", http.StatusBadRequest)
+			return
+		}
+
+		if req.JID == "" {
+			http.Error(w, "Group JID is required", http.StatusBadRequest)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+
+		resp, err := getWhatsAppGroupInfo(client, req.JID)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			json.NewEncoder(w).Encode(GroupInfoResponse{Success: false, Message: err.Error()})
+			return
+		}
+
+		json.NewEncoder(w).Encode(resp)
 	})
 
 	// Handler for checking which numbers are on WhatsApp
