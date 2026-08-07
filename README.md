@@ -145,6 +145,7 @@ Claude can access the following tools to interact with WhatsApp:
 - **set_group_name**: Rename a group
 - **get_group_invite_link**: Get (or reset) the invite link of a group
 - **check_numbers**: Check which phone numbers are on WhatsApp and under which JID
+- **get_group_info**: Read an existing group and every identity of its members
 
 ### Group Handling Features
 
@@ -153,6 +154,9 @@ Claude can access the following tools to interact with WhatsApp:
 - **The number is not always the JID.** A Brazilian mobile handed out as `+55 31 99713-7159` is often registered as `553197137159`, without the 9th digit; a group created with the wrong JID leaves that person out with no error. Every plain number is resolved through `IsOnWhatsApp` first, and a number that is not registered aborts the call before the group exists. `check_numbers` exposes the same lookup on its own — and, for accounts already on the LID rollout, returns the `@lid` alongside the phone JID.
 - **25-character name limit.** WhatsApp rejects longer names at creation, so the group is created with a truncated name and renamed to the full one immediately after.
 - **Participants who cannot be added.** Whoever restricts who can add them to groups is silently left out by WhatsApp. Those participants come back in the response with their error code, and an `invite_link` is returned so you can reach them.
+- **One person, several identities.** In a LID-addressed group the participant list comes back keyed by `@lid`, not by phone, so matching the requested phone JIDs against `GroupParticipant.JID` alone reports everyone as left out even when the group is complete. Each participant is matched against their `JID`, `PhoneNumber` and `LID`.
+
+`get_group_info` reads back an existing group, listing every member with all the identities WhatsApp knows for them. It is the read-only way to confirm who really is in a group.
 
 `set_group_photo` only accepts JPEG — WhatsApp rejects other formats with `ErrInvalidImageFormat`, so the file is checked before being uploaded.
 
