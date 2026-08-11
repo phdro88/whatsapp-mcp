@@ -6,6 +6,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/draw"
+	_ "image/gif"
+	"image/jpeg"
+	_ "image/png"
 	"math"
 	"math/rand"
 	"net/http"
@@ -388,6 +393,13 @@ func sendWhatsAppMessage(client *whatsmeow.Client, recipient string, message str
 				FileSHA256:    resp.FileSHA256,
 				FileLength:    &resp.FileLength,
 			}
+			// Without an embedded thumbnail and dimensions, recipients see an
+			// unresolved grey placeholder instead of the image.
+			if thumbnail, width, height := buildImagePreview(mediaData); thumbnail != nil {
+				msg.ImageMessage.JPEGThumbnail = thumbnail
+				msg.ImageMessage.Width = proto.Uint32(width)
+				msg.ImageMessage.Height = proto.Uint32(height)
+			}
 		case whatsmeow.MediaAudio:
 			// Handle ogg audio files
 			var seconds uint32 = 30 // Default fallback
@@ -454,6 +466,64 @@ func sendWhatsAppMessage(client *whatsmeow.Client, recipient string, message str
 	}
 
 	return true, fmt.Sprintf("Message sent to %s", recipient)
+}
+
+// buildImagePreview decodes an image and returns its dimensions plus a small
+// JPEG thumbnail. WhatsApp clients render the embedded thumbnail while the full
+// image downloads; without it the recipient only sees an unresolved placeholder.
+// Failures are not fatal — the caller just sends the image without a preview.
+func buildImagePreview(data []byte) (thumbnail []byte, width uint32, height uint32) {
+	src, _, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, 0, 0
+	}
+
+	bounds := src.Bounds()
+	width = uint32(bounds.Dx())
+	height = uint32(bounds.Dy())
+	if width == 0 || height == 0 {
+		return nil, 0, 0
+	}
+
+	// Fit inside a 72px box, matching the thumbnail size WhatsApp itself uses.
+	const maxEdge = 72
+	thumbW, thumbH := bounds.Dx(), bounds.Dy()
+	if thumbW > maxEdge || thumbH > maxEdge {
+		if thumbW >= thumbH {
+			thumbH = thumbH * maxEdge / thumbW
+			thumbW = maxEdge
+		} else {
+			thumbW = thumbW * maxEdge / thumbH
+			thumbH = maxEdge
+		}
+	}
+	if thumbW < 1 {
+		thumbW = 1
+	}
+	if thumbH < 1 {
+		thumbH = 1
+	}
+
+	// Nearest-neighbour scaling keeps this dependency-free; at 72px the
+	// difference from a smooth resample is not visible.
+	dst := image.NewRGBA(image.Rect(0, 0, thumbW, thumbH))
+	for y := 0; y < thumbH; y++ {
+		srcY := bounds.Min.Y + y*bounds.Dy()/thumbH
+		for x := 0; x < thumbW; x++ {
+			srcX := bounds.Min.X + x*bounds.Dx()/thumbW
+			dst.Set(x, y, src.At(srcX, srcY))
+		}
+	}
+	// Flatten onto white so transparent PNGs do not thumbnail as black.
+	flat := image.NewRGBA(dst.Bounds())
+	draw.Draw(flat, flat.Bounds(), &image.Uniform{C: image.White.C}, image.Point{}, draw.Src)
+	draw.Draw(flat, flat.Bounds(), dst, image.Point{}, draw.Over)
+
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, flat, &jpeg.Options{Quality: 70}); err != nil {
+		return nil, width, height
+	}
+	return buf.Bytes(), width, height
 }
 
 // Extract media info from a message
