@@ -1,3 +1,9 @@
 *.db
 claude_desktop_config.json
 whatsapp.log
+
+# Local session state: the message store plus per-chat downloaded media
+whatsapp-bridge/store/
+
+# Compiled bridge binary
+whatsapp-bridge/whatsapp-client
