@@ -185,8 +185,93 @@ func extractTextContent(msg *waProto.Message) string {
 		return extendedText.GetText()
 	}
 
+	// Shared contact cards carry their payload in vCards rather than text.
+	// Flatten them so the contact details are searchable like any other message.
+	if contactsArray := msg.GetContactsArrayMessage(); contactsArray != nil {
+		var lines []string
+		if displayName := contactsArray.GetDisplayName(); displayName != "" {
+			lines = append(lines, fmt.Sprintf("[contacts: %s]", displayName))
+		} else {
+			lines = append(lines, "[contacts]")
+		}
+		for _, contact := range contactsArray.GetContacts() {
+			lines = append(lines, formatVcardContact(contact.GetDisplayName(), contact.GetVcard()))
+		}
+		return strings.Join(lines, "\n")
+	}
+
+	if contact := msg.GetContactMessage(); contact != nil {
+		return "[contact]\n" + formatVcardContact(contact.GetDisplayName(), contact.GetVcard())
+	}
+
 	// For now, we're ignoring non-text messages
 	return ""
+}
+
+// formatVcardContact renders one shared contact as a single readable line,
+// pulling the phone numbers and organization out of the raw vCard.
+func formatVcardContact(displayName string, vcard string) string {
+	name := displayName
+	var phones []string
+	var company string
+	var title string
+
+	for _, rawLine := range strings.Split(vcard, "\n") {
+		line := strings.TrimRight(rawLine, "\r")
+		key, value, found := strings.Cut(line, ":")
+		if !found || value == "" {
+			continue
+		}
+		// Property names may carry parameters (e.g. "TEL;type=CELL;waid=55...").
+		property := strings.ToUpper(key)
+		if idx := strings.IndexAny(property, ";"); idx != -1 {
+			property = property[:idx]
+		}
+
+		switch property {
+		case "TEL":
+			phones = append(phones, strings.TrimSpace(value))
+		case "ORG":
+			// vCard separates structured units with ";" — keep the first, non-empty one.
+			for _, unit := range strings.Split(value, ";") {
+				if unit = strings.TrimSpace(unit); unit != "" {
+					company = unit
+					break
+				}
+			}
+		case "TITLE":
+			title = strings.TrimSpace(value)
+		case "FN":
+			if name == "" {
+				name = strings.TrimSpace(value)
+			}
+		}
+	}
+
+	if name == "" {
+		name = "(no name)"
+	}
+
+	// Joined only after the whole vCard is read, since ORG and TITLE
+	// can appear in either order.
+	var role string
+	switch {
+	case company != "" && title != "":
+		role = company + " / " + title
+	case company != "":
+		role = company
+	default:
+		role = title
+	}
+
+	parts := []string{name}
+	if len(phones) > 0 {
+		parts = append(parts, strings.Join(phones, ", "))
+	}
+	if role != "" {
+		parts = append(parts, role)
+	}
+	return strings.Join(parts, " | ")
 }
 
 // SendMessageResponse represents the response for the send message API
@@ -1588,11 +1673,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 				// Extract text content
 				var content string
 				if msg.Message.Message != nil {
-					if conv := msg.Message.Message.GetConversation(); conv != "" {
-						content = conv
-					} else if ext := msg.Message.Message.GetExtendedTextMessage(); ext != nil {
-						content = ext.GetText()
-					}
+					content = extractTextContent(msg.Message.Message)
 				}
 
 				// Extract media info
