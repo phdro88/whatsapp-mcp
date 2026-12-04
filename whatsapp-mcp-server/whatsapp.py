@@ -852,6 +852,28 @@ def get_group_invite_link(jid: str, reset: bool = False) -> Tuple[bool, str]:
     except Exception as e:
         return False, f"Unexpected error: {str(e)}"
 
+def get_group_info(jid: str) -> Dict[str, Any]:
+    """Read an existing group: who is in it, under which identities."""
+    try:
+        if not jid:
+            return {"success": False, "message": "Group JID must be provided"}
+
+        url = f"{WHATSAPP_API_BASE_URL}/group_info"
+        payload = {"jid": jid}
+
+        response = requests.post(url, json=payload)
+
+        if response.status_code == 200:
+            return response.json()
+        return {"success": False, "message": f"Error: HTTP {response.status_code} - {response.text}"}
+
+    except requests.RequestException as e:
+        return {"success": False, "message": f"Request error: {str(e)}"}
+    except json.JSONDecodeError:
+        return {"success": False, "message": f"Error parsing response: {response.text}"}
+    except Exception as e:
+        return {"success": False, "message": f"Unexpected error: {str(e)}"}
+
 def check_numbers(phones: List[str]) -> Dict[str, Any]:
     """Check which phone numbers are on WhatsApp and under which JID."""
     try:

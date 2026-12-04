@@ -17,7 +17,8 @@ from whatsapp import (
     set_group_photo as whatsapp_set_group_photo,
     set_group_name as whatsapp_set_group_name,
     get_group_invite_link as whatsapp_get_group_invite_link,
-    check_numbers as whatsapp_check_numbers
+    check_numbers as whatsapp_check_numbers,
+    get_group_info as whatsapp_get_group_info
 )
 
 # Initialize FastMCP server
@@ -348,6 +349,20 @@ def check_numbers(phones: List[str]) -> Dict[str, Any]:
         Accounts on the LID rollout also come back with a `lid`
     """
     return whatsapp_check_numbers(phones)
+
+@mcp.tool()
+def get_group_info(jid: str) -> Dict[str, Any]:
+    """Read an existing WhatsApp group. Read-only - use it to confirm who is really in a group after creating it.
+
+    Args:
+        jid: The group JID (e.g. "120363123456789012@g.us")
+
+    Returns:
+        A dictionary with the group name and a `members` list. Each member
+        carries every identity WhatsApp knows for them: `jid` (the one to
+        address), plus `phone` and `lid` when available
+    """
+    return whatsapp_get_group_info(jid)
 
 if __name__ == "__main__":
     # Initialize and run the server
